@@ -13,10 +13,8 @@ struct LockedInApp: App {
     
     var body: some Scene {
         WindowGroup {
-            NavigationView {
-                ContentView()
-                    .environmentObject(lockedInManager)
-            }
+            ContentView()
+                .environmentObject(lockedInManager)
         }
     }
 }

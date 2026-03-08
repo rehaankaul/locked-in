@@ -10,15 +10,29 @@ struct SessionHistoryView: View {
                 ForEach(sessions) { session in
                     SessionHistoryRow(session: session)
                 }
+                .onDelete(perform: deleteSessions)
             }
             .navigationTitle("History")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if !sessions.isEmpty {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {
                         dismiss()
                     }
                 }
             }
+        }
+    }
+
+    private func deleteSessions(at offsets: IndexSet) {
+        sessions.remove(atOffsets: offsets)
+        // Persist the change
+        if let encoded = try? JSONEncoder().encode(sessions) {
+            UserDefaults.standard.set(encoded, forKey: "SavedSessions")
         }
     }
 }

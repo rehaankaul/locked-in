@@ -9,7 +9,7 @@ import SwiftUI
 
 @MainActor
 struct ContentView: View {
-    @StateObject private var lockedInManager = LockedInManager()
+    @EnvironmentObject var lockedInManager: LockedInManager
     @State private var showingResults = false
     @State private var showingHistory = false
     @GestureState private var dragOffset = CGSize.zero
@@ -167,8 +167,7 @@ struct ContentView: View {
             SessionSummaryView(
                 events: lockedInManager.lastSessionEvents,
                 totalFlowDuration: lockedInManager.lastSessionFlowDuration,
-                totalDistractionDuration: lockedInManager.lastSessionDistractionDuration,
-                lockedInManager: lockedInManager
+                totalDistractionDuration: lockedInManager.lastSessionDistractionDuration
             )
         }
     }
@@ -272,4 +271,5 @@ struct PressedButtonStyle: ButtonStyle {
 
 #Preview {
     ContentView()
+        .environmentObject(LockedInManager())
 }
