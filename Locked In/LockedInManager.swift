@@ -14,9 +14,6 @@ class LockedInManager: ObservableObject {
     @Published var events: [LockedInEvent] = []
     @Published var isDeviceLocked = false
     
-    private var flowTimer: Timer?
-    private var distractionTimer: Timer?
-    
     // Track which timer is active
     @Published private(set) var timerState: TimerState = .none
 
@@ -50,19 +47,12 @@ class LockedInManager: ObservableObject {
     private var isBackgroundTaskActive = false
     private var backgroundTaskRenewalTimer: Timer?
     
-    private var lastTimerUpdate = Date()
-    
-    private var activeTimer: Timer?
-    private var lastTimerTick = Date()
-    
     // Add new property
     @Published private(set) var isPaused = false
     
     @Published var savedSessions: [SavedSession] = []
     
     private var liveActivity: Activity<TimerAttributes>?
-    
-    private var lastLiveActivityUpdate = Date()
     
     // Add these missing timer properties:
     private var timerCancellable: AnyCancellable?
@@ -90,7 +80,6 @@ class LockedInManager: ObservableObject {
     
     private let debugMode = false // Set to false for production
     
-    private var lastLiveActivityUpdateTime = Date()
     private var lastLiveActivityIsFlow: Bool?
     private var lastLiveActivityIsPaused: Bool?
     
@@ -130,14 +119,8 @@ class LockedInManager: ObservableObject {
             guard let self = self,
                   self.isInFlow,
                   !self.isPaused else { return }
-            
-            DispatchQueue.main.async {
-                // Just update calculations - UI updates happen immediately on state changes
-                self.updateCalculatedDurations()
-                
-                // Only update live activity periodically for time-based updates (not state changes)
-                // State changes trigger immediate updates via setTimerState()
-            }
+
+            self.updateCalculatedDurations()
         }
     }
     
@@ -168,14 +151,9 @@ class LockedInManager: ObservableObject {
     deinit {
         timerCancellable?.cancel()
         motionManager?.stopDeviceMotionUpdates()
+        backgroundTaskTimer?.invalidate()
         if let observer = screenObserver {
             NotificationCenter.default.removeObserver(observer)
-        }
-        
-        // Fix the main actor isolation issues
-        Task { @MainActor in
-            endBackgroundTask()
-            endLiveActivity()
         }
     }
     
@@ -208,26 +186,27 @@ class LockedInManager: ObservableObject {
             
         } catch {
             handleError(error)
-            await endSession()
+            // Only end session if it was actually started
+            if sessionStartTime != nil {
+                await endSession()
+            }
         }
     }
     
     func togglePause() {
         guard isInFlow else { return }
-        
-        DispatchQueue.main.async {
-            self.isPaused.toggle()
-            if self.isPaused {
-                self.endBackgroundTask()
-                self.logEvent(type: .flowPaused)
-            } else {
-                self.registerBackgroundTask()
-                self.determineTimerState()
-                self.logEvent(type: .flowResumed)
-            }
-            
-            self.updateLiveActivity()
+
+        isPaused.toggle()
+        if isPaused {
+            endBackgroundTask()
+            logEvent(type: .flowPaused)
+        } else {
+            registerBackgroundTask()
+            determineTimerState()
+            logEvent(type: .flowResumed)
         }
+
+        updateLiveActivity()
     }
     
     func endSession() async {
@@ -370,11 +349,8 @@ class LockedInManager: ObservableObject {
     
     private func setScreenState(_ newState: ScreenState) {
         guard currentScreenState != newState else { return }
-        
-        DispatchQueue.main.async {
-            self.currentScreenState = newState
-            self.determineTimerState() // Recalculate timer state whenever screen state changes
-        }
+        currentScreenState = newState
+        determineTimerState()
     }
     
     // MARK: - Notification Observers
@@ -422,32 +398,33 @@ class LockedInManager: ObservableObject {
     // MARK: - Motion Detection
     
     private func setupMotionDetection() {
-        // Ensure we're on the main actor
         motionManager = CMMotionManager()
         guard let motionManager = motionManager else { return }
-        
-        // Reduced frequency for better battery life
+
         motionManager.deviceMotionUpdateInterval = 2.0
-        
-        // Use main queue but with reduced frequency
+
         motionManager.startDeviceMotionUpdates(to: OperationQueue.main) { [weak self] motion, error in
             guard let self = self,
                   let motion = motion,
                   self.isInFlow else { return }
-            
+
             let isFlat = abs(motion.gravity.z) > self.deviceFlatThreshold
-            
-            if isFlat && self.currentScreenState != .locked {
-                if self.isDeviceLocked ||
-                   UIApplication.shared.applicationState == .active {
-                    self.logEvent(type: .phonePutDown)
-                    self.setScreenState(.locked)
-                    self.setTimerState(.flow)
+
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isInFlow else { return }
+
+                if isFlat && self.currentScreenState != .locked {
+                    if self.isDeviceLocked ||
+                       UIApplication.shared.applicationState == .active {
+                        self.logEvent(type: .phonePutDown)
+                        self.setScreenState(.locked)
+                        self.setTimerState(.flow)
+                    }
+                } else if !isFlat && self.currentScreenState == .locked && self.isDeviceLocked {
+                    self.logEvent(type: .phonePickedUp)
+                    self.setScreenState(.brightWithInteraction)
+                    self.setTimerState(.distraction)
                 }
-            } else if !isFlat && self.currentScreenState == .locked && self.isDeviceLocked {
-                self.logEvent(type: .phonePickedUp)
-                self.setScreenState(.brightWithInteraction)
-                self.setTimerState(.distraction)
             }
         }
     }
@@ -478,28 +455,6 @@ class LockedInManager: ObservableObject {
         return formatter.string(from: date)
     }
     
-    private func updateTimersIfNeeded() {
-        let now = Date()
-        let elapsedTime = now.timeIntervalSince(lastUpdateTime)
-        
-        // Only update if significant time has passed
-        if elapsedTime > 1.0 {
-            switch timerState {
-            case .flow:
-                flowDuration += elapsedTime
-            case .distraction:
-                distractionDuration += elapsedTime
-            case .none:
-                break
-            }
-            
-            lastUpdateTime = now
-            
-            // Update live activity with new durations
-            updateLiveActivity()
-        }
-    }
-    
     // MARK: - Background Task Management
     
     private func registerBackgroundTask() {
@@ -511,11 +466,12 @@ class LockedInManager: ObservableObject {
         
         isBackgroundTaskActive = backgroundTask != .invalid
         
-        // Reduce from 5 seconds to 30 seconds for background saves
         if isBackgroundTaskActive {
-            backgroundTaskTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 30.0, repeats: true) { [weak self] _ in
                 self?.saveTimerState()
             }
+            RunLoop.main.add(timer, forMode: .common)
+            backgroundTaskTimer = timer
         }
     }
     
@@ -607,20 +563,6 @@ class LockedInManager: ObservableObject {
         debugPrint("App was in background for \(duration) seconds")
     }
     
-    private func saveSession() {
-        let newSession = SavedSession(
-            id: UUID(),
-            startDate: sessionStartTime ?? Date(),
-            endDate: Date(),
-            flowDuration: flowDuration,
-            distractionDuration: distractionDuration,
-            events: events
-        )
-        
-        savedSessions.insert(newSession, at: 0)  // Add to beginning of list
-        saveSessions()
-    }
-    
     func saveSessions() {
         if let encoded = try? JSONEncoder().encode(savedSessions) {
             UserDefaults.standard.set(encoded, forKey: "SavedSessions")
@@ -634,25 +576,12 @@ class LockedInManager: ObservableObject {
         }
     }
     
-    func saveCurrentSession() {
-        let newSession = SavedSession(
-            id: UUID(),
-            startDate: sessionStartTime ?? Date(),
-            endDate: Date(),
-            flowDuration: flowDuration,
-            distractionDuration: distractionDuration,
-            events: events
-        )
-        
-        savedSessions.insert(newSession, at: 0)
-        saveSessions()
-    }
-    
     private func startLiveActivity() {
         let attributes = TimerAttributes(name: "Locked In Session")
         let contentState = TimerAttributes.ContentState(
             isFlow: timerState == .flow,
-            isPaused: isPaused
+            isPaused: isPaused,
+            startDate: sessionStartTime ?? Date()
         )
         
         do {
@@ -686,7 +615,8 @@ class LockedInManager: ObservableObject {
         Task {
             let updatedContentState = TimerAttributes.ContentState(
                 isFlow: currentIsFlow,
-                isPaused: currentIsPaused
+                isPaused: currentIsPaused,
+                startDate: sessionStartTime ?? Date()
             )
             
             do {
@@ -701,24 +631,25 @@ class LockedInManager: ObservableObject {
     }
     
     private func endLiveActivity() {
+        guard let activity = liveActivity else { return }
+        liveActivity = nil  // Nil out synchronously to prevent double-end
         Task {
-            if let activity = liveActivity {
-                await activity.end(
-                    ActivityContent(state: activity.content.state, staleDate: nil),
-                    dismissalPolicy: .immediate
-                )
-                liveActivity = nil
-            }
+            await activity.end(
+                ActivityContent(state: activity.content.state, staleDate: nil),
+                dismissalPolicy: .immediate
+            )
         }
     }
     
     @objc private func handleAppBecameActive(_ notification: Notification) {
         guard isInFlow, !isPaused else { return }
-        
-        // When app becomes active, we're definitely in flow state
-        logEvent(type: .flowStart)
+
+        // Only log and change state if we're not already in flow
+        if timerState != .flow {
+            logEvent(type: .flowStart)
+            setTimerState(.flow)
+        }
         setScreenState(.unlocked)
-        setTimerState(.flow)  // Directly set to flow since we know we're active
     }
     
     private func createSavedSession(flowDuration: TimeInterval, distractionDuration: TimeInterval) -> SavedSession {
@@ -793,66 +724,62 @@ class LockedInManager: ObservableObject {
     }
     
     private func restoreTimerState() {
-        guard let timerData = UserDefaults.standard.dictionary(forKey: "LockedInTimerState") else { 
+        guard let timerData = UserDefaults.standard.dictionary(forKey: "LockedInTimerState") else {
             debugPrint("No timer state to restore")
-            return 
+            return
         }
-        
-        // 🔥 CRITICAL: Only restore if UserDefaults indicates an active session
+
         let savedIsInFlow = timerData["isInFlow"] as? Bool ?? false
         let savedIsPaused = timerData["isPaused"] as? Bool ?? false
-        
+
         guard savedIsInFlow else {
             debugPrint("Stored state shows no active session - clearing UserDefaults")
             UserDefaults.standard.removeObject(forKey: "LockedInTimerState")
             return
         }
-        
-        // 🔥 CRITICAL: Validate timestamp freshness (don't restore very old sessions)
+
+        // Validate timestamp freshness
         if let sessionStartTimestamp = timerData["sessionStartTime"] as? TimeInterval, sessionStartTimestamp > 0 {
             let sessionStartDate = Date(timeIntervalSince1970: sessionStartTimestamp)
             let hoursSinceStart = Date().timeIntervalSince(sessionStartDate) / 3600
-            
-            // If session is more than 24 hours old, don't restore it
             if hoursSinceStart > 24 {
                 debugPrint("Session too old (\(hoursSinceStart) hours) - not restoring")
                 UserDefaults.standard.removeObject(forKey: "LockedInTimerState")
                 return
             }
         }
-        
+
         debugPrint("Restoring valid session state")
-        
-        // Only restore if current state matches stored state
-        if isInFlow == savedIsInFlow && isPaused == savedIsPaused {
-            accumulatedFlowTime = timerData["accumulatedFlowTime"] as? TimeInterval ?? 0
-            accumulatedDistractionTime = timerData["accumulatedDistractionTime"] as? TimeInterval ?? 0
-            
-            if let sessionStartTimestamp = timerData["sessionStartTime"] as? TimeInterval, sessionStartTimestamp > 0 {
-                sessionStartTime = Date(timeIntervalSince1970: sessionStartTimestamp)
-            }
-            
-            if let pauseTimestamp = timerData["pauseStartTime"] as? TimeInterval, pauseTimestamp > 0 {
-                pauseStartTime = Date(timeIntervalSince1970: pauseTimestamp)
-            }
-            
-            if let flowTimestamp = timerData["flowStartTime"] as? TimeInterval, flowTimestamp > 0 {
-                flowStartTime = Date(timeIntervalSince1970: flowTimestamp)
-            }
-            
-            if let distractionTimestamp = timerData["distractionStartTime"] as? TimeInterval, distractionTimestamp > 0 {
-                distractionStartTime = Date(timeIntervalSince1970: distractionTimestamp)
-            }
-            
-            if let timerStateRaw = timerData["timerState"] as? String {
-                timerState = TimerState(rawValue: timerStateRaw) ?? .none
-            }
-            
-            debugPrint("State restored successfully")
-        } else {
-            debugPrint("Current state doesn't match stored state - clearing UserDefaults")
-            UserDefaults.standard.removeObject(forKey: "LockedInTimerState")
+
+        // Restore session flags
+        isInFlow = savedIsInFlow
+        isPaused = savedIsPaused
+
+        // Restore accumulated times
+        accumulatedFlowTime = timerData["accumulatedFlowTime"] as? TimeInterval ?? 0
+        accumulatedDistractionTime = timerData["accumulatedDistractionTime"] as? TimeInterval ?? 0
+
+        if let sessionStartTimestamp = timerData["sessionStartTime"] as? TimeInterval, sessionStartTimestamp > 0 {
+            sessionStartTime = Date(timeIntervalSince1970: sessionStartTimestamp)
         }
+
+        if let pauseTimestamp = timerData["pauseStartTime"] as? TimeInterval, pauseTimestamp > 0 {
+            pauseStartTime = Date(timeIntervalSince1970: pauseTimestamp)
+        }
+
+        if let flowTimestamp = timerData["flowStartTime"] as? TimeInterval, flowTimestamp > 0 {
+            flowStartTime = Date(timeIntervalSince1970: flowTimestamp)
+        }
+
+        if let distractionTimestamp = timerData["distractionStartTime"] as? TimeInterval, distractionTimestamp > 0 {
+            distractionStartTime = Date(timeIntervalSince1970: distractionTimestamp)
+        }
+
+        if let timerStateRaw = timerData["timerState"] as? String {
+            timerState = TimerState(rawValue: timerStateRaw) ?? .none
+        }
+
+        debugPrint("State restored successfully")
     }
     
     private func restartObserversAndMonitoring() {
@@ -882,23 +809,6 @@ class LockedInManager: ObservableObject {
         )
     }
     
-    private func updateLiveActivityIfNeeded() {
-        let now = Date()
-        let currentState = (isFlow: timerState == .flow, isPaused: isPaused)
-        
-        // Check if enough time has passed OR if state changed
-        let timeThresholdMet = now.timeIntervalSince(lastLiveActivityUpdateTime) >= 10
-        let stateChanged = lastLiveActivityIsFlow == nil || 
-                          lastLiveActivityIsFlow! != currentState.isFlow || 
-                          lastLiveActivityIsPaused! != currentState.isPaused
-        
-        if timeThresholdMet || stateChanged {
-            updateLiveActivity()
-            lastLiveActivityUpdateTime = now
-            lastLiveActivityIsFlow = currentState.isFlow
-            lastLiveActivityIsPaused = currentState.isPaused
-        }
-    }
 }
 
 // Example extension for a "locked" check, though you may already have this:

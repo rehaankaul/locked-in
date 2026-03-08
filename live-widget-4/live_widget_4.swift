@@ -8,81 +8,142 @@
 import WidgetKit
 import SwiftUI
 
-struct Provider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> SimpleEntry {
-        SimpleEntry(date: Date(), configuration: ConfigurationAppIntent())
+struct SessionProvider: TimelineProvider {
+    func placeholder(in context: Context) -> SessionEntry {
+        SessionEntry(date: Date(), flowDuration: 3600, distractionDuration: 600, sessionDate: Date())
     }
 
-    func snapshot(for configuration: ConfigurationAppIntent, in context: Context) async -> SimpleEntry {
-        SimpleEntry(date: Date(), configuration: configuration)
+    func getSnapshot(in context: Context, completion: @escaping (SessionEntry) -> Void) {
+        let entry = loadLatestSession() ?? SessionEntry(date: Date(), flowDuration: 3600, distractionDuration: 600, sessionDate: Date())
+        completion(entry)
     }
-    
-    func timeline(for configuration: ConfigurationAppIntent, in context: Context) async -> Timeline<SimpleEntry> {
-        var entries: [SimpleEntry] = []
 
-        // Generate a timeline consisting of five entries an hour apart, starting from the current date.
-        let currentDate = Date()
-        for hourOffset in 0 ..< 5 {
-            let entryDate = Calendar.current.date(byAdding: .hour, value: hourOffset, to: currentDate)!
-            let entry = SimpleEntry(date: entryDate, configuration: configuration)
-            entries.append(entry)
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SessionEntry>) -> Void) {
+        let entry = loadLatestSession() ?? SessionEntry(date: Date(), flowDuration: 0, distractionDuration: 0, sessionDate: nil)
+        let timeline = Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(3600)))
+        completion(timeline)
+    }
+
+    private func loadLatestSession() -> SessionEntry? {
+        guard let data = UserDefaults.standard.data(forKey: "SavedSessions"),
+              let sessions = try? JSONDecoder().decode([WidgetSavedSession].self, from: data),
+              let latest = sessions.first else {
+            return nil
         }
 
-        return Timeline(entries: entries, policy: .atEnd)
+        return SessionEntry(
+            date: Date(),
+            flowDuration: latest.flowDuration,
+            distractionDuration: latest.distractionDuration,
+            sessionDate: latest.startDate
+        )
+    }
+}
+
+struct WidgetSavedSession: Codable {
+    let id: UUID
+    let startDate: Date
+    let endDate: Date
+    let flowDuration: TimeInterval
+    let distractionDuration: TimeInterval
+}
+
+struct SessionEntry: TimelineEntry {
+    let date: Date
+    let flowDuration: TimeInterval
+    let distractionDuration: TimeInterval
+    let sessionDate: Date?
+}
+
+struct LastSessionWidgetView: View {
+    var entry: SessionEntry
+
+    private var flowPercentage: Double {
+        let total = entry.flowDuration + entry.distractionDuration
+        guard total > 0 else { return 0 }
+        return entry.flowDuration / total
     }
 
-//    func relevances() async -> WidgetRelevances<ConfigurationAppIntent> {
-//        // Generate a list containing the contexts this widget is relevant in.
-//    }
-}
-
-struct SimpleEntry: TimelineEntry {
-    let date: Date
-    let configuration: ConfigurationAppIntent
-}
-
-struct live_widget_4EntryView : View {
-    var entry: Provider.Entry
+    private func formatDuration(_ duration: TimeInterval) -> String {
+        let hours = Int(duration) / 3600
+        let minutes = Int(duration) / 60 % 60
+        if hours > 0 {
+            return "\(hours)h \(minutes)m"
+        } else {
+            return "\(minutes)m"
+        }
+    }
 
     var body: some View {
-        VStack {
-            Text("Time:")
-            Text(entry.date, style: .time)
+        if entry.sessionDate == nil && entry.flowDuration == 0 {
+            // No sessions yet
+            VStack(spacing: 8) {
+                Image(systemName: "timer")
+                    .font(.title2)
+                    .foregroundStyle(Color(.systemIndigo))
+                Text("No sessions yet")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Tap to start")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                // Header
+                HStack {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color(.systemIndigo))
+                    Text("Last Session")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
-            Text("Favorite Emoji:")
-            Text(entry.configuration.favoriteEmoji)
+                Spacer()
+
+                // Flow percentage
+                Text("\(Int(flowPercentage * 100))%")
+                    .font(.system(size: 32, weight: .light, design: .rounded))
+                    .foregroundStyle(Color(.systemIndigo))
+
+                Text("focused")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                // Duration breakdown
+                HStack(spacing: 12) {
+                    Label(formatDuration(entry.flowDuration), systemImage: "clock")
+                        .font(.caption2)
+                        .foregroundStyle(Color(.systemIndigo))
+
+                    Label(formatDuration(entry.distractionDuration), systemImage: "bell.slash")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }
 
-struct live_widget_4: Widget {
-    let kind: String = "live_widget_4"
+struct LastSessionWidget: Widget {
+    let kind: String = "LastSessionWidget"
 
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: kind, intent: ConfigurationAppIntent.self, provider: Provider()) { entry in
-            live_widget_4EntryView(entry: entry)
+        StaticConfiguration(kind: kind, provider: SessionProvider()) { entry in
+            LastSessionWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-    }
-}
-
-extension ConfigurationAppIntent {
-    fileprivate static var smiley: ConfigurationAppIntent {
-        let intent = ConfigurationAppIntent()
-        intent.favoriteEmoji = "😀"
-        return intent
-    }
-    
-    fileprivate static var starEyes: ConfigurationAppIntent {
-        let intent = ConfigurationAppIntent()
-        intent.favoriteEmoji = "🤩"
-        return intent
+        .configurationDisplayName("Last Session")
+        .description("Shows your most recent focus session stats.")
+        .supportedFamilies([.systemSmall])
     }
 }
 
 #Preview(as: .systemSmall) {
-    live_widget_4()
+    LastSessionWidget()
 } timeline: {
-    SimpleEntry(date: .now, configuration: .smiley)
-    SimpleEntry(date: .now, configuration: .starEyes)
+    SessionEntry(date: .now, flowDuration: 5400, distractionDuration: 600, sessionDate: Date())
+    SessionEntry(date: .now, flowDuration: 0, distractionDuration: 0, sessionDate: nil)
 }
