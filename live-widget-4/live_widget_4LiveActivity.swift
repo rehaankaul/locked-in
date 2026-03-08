@@ -14,28 +14,25 @@ struct LockedInLiveActivity: Widget {
         ActivityConfiguration(for: TimerAttributes.self) { context in
             // Lock screen/banner UI
             HStack {
-                // Icon with animation
-                Image(systemName: context.state.isPaused ? "pause.circle.fill" : 
+                Image(systemName: context.state.isPaused ? "pause.circle.fill" :
                       (context.state.isFlow ? "checkmark.circle.fill" : "exclamationmark.circle.fill"))
                     .foregroundStyle(context.state.isPaused ? Color(.systemGray) :
                                    (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
                     .font(.title2)
-                
-                // State text
-                Text(context.state.isPaused ? "Paused" : 
-                     (context.state.isFlow ? "Locked in" : "Distracted"))
+
+                Text(context.state.isPaused ? "Paused" :
+                     (context.state.isFlow ? "Locked In" : "Distracted"))
                     .font(.headline)
                     .foregroundStyle(context.state.isPaused ? .primary :
                                    (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
-                
+
                 Spacer()
-                
-                // Status indicator dot
-                Circle()
-                    .fill(context.state.isPaused ? Color(.systemGray) :
-                          (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
-                    .frame(width: 12, height: 12)
-                    .opacity(context.state.isPaused ? 0.6 : 1.0)
+
+                if !context.state.isPaused {
+                    Text(context.state.startDate, style: .timer)
+                        .font(.system(.title3, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
             }
             .padding()
             .activityBackgroundTint(context.state.isPaused ? Color(.systemGray3).opacity(0.3) :
@@ -45,29 +42,25 @@ struct LockedInLiveActivity: Widget {
             DynamicIsland {
                 // Expanded UI
                 DynamicIslandExpandedRegion(.center) {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 8) {
                         HStack {
                             Image(systemName: context.state.isPaused ? "pause.circle.fill" :
                                   (context.state.isFlow ? "checkmark.circle.fill" : "exclamationmark.circle.fill"))
                                 .foregroundStyle(context.state.isPaused ? Color(.systemGray) :
                                                (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
-                                .symbolEffect(.bounce, options: .repeat(2), value: context.state.isFlow)
                                 .font(.title2)
-                            
+
                             Text(context.state.isPaused ? "Paused" :
-                                 (context.state.isFlow ? "Locked in" : "Distracted"))
+                                 (context.state.isFlow ? "Locked In" : "Distracted"))
                                 .font(.headline)
                                 .foregroundStyle(context.state.isPaused ? .primary :
                                                (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
                         }
-                        
-                        // Optional: Add a subtle pulse animation for active states
+
                         if !context.state.isPaused {
-                            Circle()
-                                .fill(context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange))
-                                .frame(width: 8, height: 8)
-                                .scaleEffect(context.state.isFlow ? 1.2 : 1.0)
-                                .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: context.state.isFlow)
+                            Text(context.state.startDate, style: .timer)
+                                .font(.system(.title2, design: .monospaced))
+                                .foregroundStyle(.white)
                         }
                     }
                     .padding(.top, 4)
@@ -81,16 +74,13 @@ struct LockedInLiveActivity: Widget {
                                    (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
                     .symbolEffect(.bounce, options: .repeat(2), value: context.state.isFlow)
             } compactTrailing: {
-                // State indicator
-                HStack(spacing: 4) {
-                    Text(context.state.isPaused ? "⏸️" :
-                         (context.state.isFlow ? "🎯" : "⚠️"))
-                        .font(.caption)
-                    
-                    Circle()
-                        .fill(context.state.isPaused ? Color(.systemGray) :
-                              (context.state.isFlow ? Color(.systemIndigo) : Color(.systemOrange)))
-                        .frame(width: 6, height: 6)
+                if !context.state.isPaused {
+                    Text(context.state.startDate, style: .timer)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minWidth: 40)
+                } else {
+                    Image(systemName: "pause.fill")
+                        .foregroundStyle(Color(.systemGray))
                 }
             } minimal: {
                 // Minimal UI - just the icon
@@ -104,16 +94,16 @@ struct LockedInLiveActivity: Widget {
     }
 }
 
-// Update preview helpers
 extension TimerAttributes {
     static var previewAttributes: TimerAttributes {
         TimerAttributes(name: "Preview Session")
     }
-    
+
     static var previewContentState: TimerAttributes.ContentState {
         TimerAttributes.ContentState(
             isFlow: true,
-            isPaused: false
+            isPaused: false,
+            startDate: Date()
         )
     }
 }
@@ -124,10 +114,12 @@ extension TimerAttributes {
     TimerAttributes.previewContentState
     TimerAttributes.ContentState(
         isFlow: false,
-        isPaused: false
+        isPaused: false,
+        startDate: Date()
     )
     TimerAttributes.ContentState(
         isFlow: true,
-        isPaused: true
+        isPaused: true,
+        startDate: Date()
     )
 }

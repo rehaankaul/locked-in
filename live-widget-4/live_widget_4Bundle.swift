@@ -11,7 +11,7 @@ import SwiftUI
 @main
 struct live_widget_4Bundle: WidgetBundle {
     var body: some Widget {
-        live_widget_4()
+        LastSessionWidget()
         live_widget_4Control()
         LockedInLiveActivity()
     }
