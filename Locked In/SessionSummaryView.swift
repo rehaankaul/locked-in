@@ -4,7 +4,6 @@ struct SessionSummaryView: View {
     let events: [LockedInEvent]
     let totalFlowDuration: TimeInterval
     let totalDistractionDuration: TimeInterval
-    let lockedInManager: LockedInManager
     @Environment(\.dismiss) private var dismiss
     
     var body: some View {
